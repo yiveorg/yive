@@ -49,8 +49,17 @@ files = {"sha-exe": EXE, "sha-d": D_EXE, "sha-desktop": TAR, "sha-linux": D_LINU
 me = Path.home().name.lower().encode()
 
 # ---- put it live ----------------------------------------------------------------
+def git_bash():
+    # On Windows a plain "bash" can be the WSL one in System32, which cannot run
+    # this; the one that comes with Git can.
+    if os.name == "nt" and (git := shutil.which("git")):
+        for d in Path(git).resolve().parents:
+            if (c := d / "bin" / "bash.exe").is_file() and (d / "usr").is_dir():
+                return str(c)
+    return shutil.which("bash") or sys.exit("bash was not found. Install Git.")
+
 def publish_steps():
-    run("bash", "tools/wallet.sh")
+    run(git_bash(), "tools/wallet.sh")
     wasm = (ROOT.parent / "wallet" / "pkg" / "yive_bg.wasm").read_bytes().lower()
     if b"users\\" + me in wasm or b"users/" + me in wasm:
         sys.exit("The web wallet contains your home folder name. Not releasing.")
@@ -67,7 +76,9 @@ def publish_steps():
             env.unlink()
         run(npx, "vercel", "deploy", "--prod", "--yes", "--scope", VERCEL_SCOPE, cwd=dst)
         bad = []
-        for f in sorted(p for p in dst.rglob("*") if p.is_file() and ".vercel" not in p.parts and p.name != "vercel.json"):
+        # Hidden files, such as the .gitignore Vercel adds, and vercel.json are not served.
+        served = lambda p: p.is_file() and not any(x.startswith(".") for x in p.relative_to(dst).parts) and p.name != "vercel.json"
+        for f in sorted(p for p in dst.rglob("*") if served(p)):
             rel = f.relative_to(dst).as_posix()
             req = urllib.request.Request(f"{url}/{rel}", headers={"User-Agent": "yive-release"})
             with urllib.request.urlopen(req) as r:
