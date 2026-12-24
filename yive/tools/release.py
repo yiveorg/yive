@@ -16,7 +16,7 @@ Needs Rust, and once:
 and for --publish: Node.js (for the Vercel command line), logged in with
 "npx vercel login", and the GitHub command line, logged in with "gh auth login".
 """
-import hashlib, io, json, os, re, shutil, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
+import hashlib, io, json, os, re, shutil, subprocess, sys, tarfile, tempfile, time, urllib.request, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,15 +75,20 @@ def publish_steps():
         for env in dst.glob(".env*"):  # login tokens Vercel writes; never upload them
             env.unlink()
         run(npx, "vercel", "deploy", "--prod", "--yes", "--scope", VERCEL_SCOPE, cwd=dst)
-        bad = []
         # Hidden files, such as the .gitignore Vercel adds, and vercel.json are not served.
         served = lambda p: p.is_file() and not any(x.startswith(".") for x in p.relative_to(dst).parts) and p.name != "vercel.json"
-        for f in sorted(p for p in dst.rglob("*") if served(p)):
-            rel = f.relative_to(dst).as_posix()
-            req = urllib.request.Request(f"{url}/{rel}", headers={"User-Agent": "yive-release"})
+        def differ(f):
+            req = urllib.request.Request(f"{url}/{f.relative_to(dst).as_posix()}", headers={"User-Agent": "yive-release"})
             with urllib.request.urlopen(req) as r:
-                if r.read() != f.read_bytes():
-                    bad.append(rel)
+                return r.read() != f.read_bytes()
+        bad = [f for f in sorted(p for p in dst.rglob("*") if served(p)) if differ(f)]
+        # Right after a deploy the old copy can still be served for a few seconds.
+        for _ in range(6):
+            if not bad:
+                break
+            time.sleep(10)
+            bad = [f for f in bad if differ(f)]
+        bad = [f.relative_to(dst).as_posix() for f in bad]
         if bad:
             sys.exit(f"{url} does not match the build: {', '.join(bad)}")
         print(f"{url}: every file matches.")
