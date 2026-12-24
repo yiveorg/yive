@@ -3020,6 +3020,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
 
 [[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4812,7 +4818,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "yive"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "arboard",
  "argon2",
@@ -4832,6 +4838,7 @@ dependencies = [
  "ml-dsa",
  "parking_lot",
  "primitive-types",
+ "qrcodegen",
  "rayon",
  "redb",
  "serde",

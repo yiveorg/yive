@@ -106,7 +106,21 @@ fn a_day_with_yive() {
     until(&mut h, "Write these words down");
     shot(&mut h, "4-phrase");
     click(&mut h, "I have written them down");
-    h.run_steps(3);
+    // Three of the words are asked back. A missing one is caught.
+    until(&mut h, "Check your words");
+    let phrase = a.wallet.lock().recovery_phrase(None).unwrap();
+    let words: Vec<&str> = phrase.split(' ').collect();
+    let asked: Vec<usize> = (1..=24).filter(|n| h.query_by_label(&format!("Word {n}")).is_some()).collect();
+    assert_eq!(asked.len(), 3, "asks for three words");
+    fill(&mut h, 1, words[asked[1] - 1]);
+    fill(&mut h, 2, words[asked[2] - 1]);
+    click(&mut h, "Check");
+    until(&mut h, &format!("Word {} does not match", asked[0]));
+    shot(&mut h, "4b-check");
+    fill(&mut h, 0, words[asked[0] - 1]);
+    click(&mut h, "Check");
+    until(&mut h, "written down correctly");
+    click(&mut h, "OK");
     assert!(h.query_by_label("Show phrase").is_none());
 
     // Passphrase.
@@ -161,6 +175,10 @@ fn a_day_with_yive() {
     h.key_press(eframe::egui::Key::Escape); // in captures a menu can still be open
     h.run_steps(4);
     shot(&mut h, "10-main");
+    click(&mut h, "QR");
+    until(&mut h, "Scan this with a phone");
+    shot(&mut h, "10b-qr");
+    click(&mut h, "Done");
     if std::env::var_os("YIVE_SHOTS").is_some() {
         // The harness cannot reopen menus with accessibility clicks, so start
         // mining directly to show the status bar while generating.
@@ -200,4 +218,29 @@ fn a_day_with_yive() {
     shot(&mut h, "14-peers");
     a.shutdown();
     b.shutdown();
+}
+
+/// The window on a phone-sized screen: nothing runs off the side, and notices
+/// leave room for the transactions.
+#[test]
+fn fits_a_phone() {
+    let a = node("phone", None);
+    // Positions below are in pixels, which are doubled in captures.
+    let k = if std::env::var_os("YIVE_SHOTS").is_some() { 2.0 } else { 1.0 };
+    let mut h: Win = Harness::builder()
+        .with_size([400.0, 800.0])
+        .with_pixels_per_point(k)
+        .wgpu()
+        .build_eframe(|cc| App::new(cc, a.clone()));
+    generate(&a, 103).unwrap();
+    until(&mut h, "Write down your recovery phrase");
+    until(&mut h, "Next payment in about 10 minutes");
+    shot(&mut h, "phone");
+    for b in ["Send Yive", "Address book", "Copy", "QR", "New", "Show phrase"] {
+        let r = h.get_by_label(b).rect();
+        assert!(r.max.x <= 400.0 * k, "'{b}' runs off the side: {r:?}");
+    }
+    // A notice that stretched to fill the screen would push its button far down.
+    let button = h.get_by_label("Show phrase").rect();
+    assert!(button.max.y < 560.0 * k, "the notice crowds out the transactions: {button:?}");
 }

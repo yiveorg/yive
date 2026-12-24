@@ -276,6 +276,10 @@ enum Dialog {
     Welcome,
     /// Check before replacing the address shown.
     NewAddress,
+    /// The address as a QR code, for a phone to scan.
+    Qr(String),
+    /// Ask for three of the 24 words back, by their numbers.
+    CheckPhrase(Zeroizing<String>, [usize; 3]),
 }
 
 enum Done {
@@ -308,6 +312,9 @@ enum Slot {
     NewAddr,
     NewName,
     Note,
+    Check0,
+    Check1,
+    Check2,
 }
 
 pub struct App<H: Host> {
@@ -325,6 +332,8 @@ pub struct App<H: Host> {
     pass2: String,
     pass3: String,
     words: String,
+    /// Words typed in to check the recovery phrase.
+    check: [String; 3],
     new_name: String,
     new_addr: String,
     error: String,
@@ -616,6 +625,7 @@ impl<H: Host> App<H> {
             pass2: String::new(),
             pass3: String::new(),
             words: String::new(),
+            check: Default::default(),
             new_name: String::new(),
             new_addr: String::new(),
             error: String::new(),
@@ -669,6 +679,9 @@ impl<H: Host> App<H> {
     }
     fn clear_secrets(&mut self) {
         for s in [&mut self.pass, &mut self.pass2, &mut self.pass3, &mut self.words] {
+            s.zeroize();
+        }
+        for s in &mut self.check {
             s.zeroize();
         }
     }
@@ -886,7 +899,7 @@ impl<H: Host> App<H> {
         }
         ui.horizontal(|ui| {
             if !self.narrow {
-                let w = ui.available_width() - 76.0 - 76.0 - 16.0;
+                let w = ui.available_width() - 3.0 * 76.0 - 24.0;
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
                 let line = if resp.hovered() { WHITE } else { Color32::from_gray(110) };
                 ui.painter().rect(rect, 4.0, BLACK, Stroke::new(1.0, line), StrokeKind::Inside);
@@ -897,6 +910,10 @@ impl<H: Host> App<H> {
                 }
             }
             self.copy_button(ui, &addr);
+            let qr = ui.add(egui::Button::new("QR").min_size(vec2(76.0, 0.0)));
+            if qr.on_hover_text("Show this address as a QR code to scan with a phone.").clicked() {
+                self.open(Dialog::Qr(addr.clone()));
+            }
             let new = ui.add(egui::Button::new("New").min_size(vec2(76.0, 0.0)));
             if new.on_hover_text("Make a fresh address. Old ones keep working.").clicked() {
                 self.open(Dialog::NewAddress);
@@ -1145,6 +1162,9 @@ impl<H: Host> App<H> {
             Slot::NewAddr => &mut self.new_addr,
             Slot::NewName => &mut self.new_name,
             Slot::Note => &mut self.form.note,
+            Slot::Check0 => &mut self.check[0],
+            Slot::Check1 => &mut self.check[1],
+            Slot::Check2 => &mut self.check[2],
         }
     }
     /// A one-line text field with a Cut, Copy, Paste and Select all menu, opened by
@@ -1618,9 +1638,7 @@ impl<H: Host> App<H> {
                     });
                     ui.add_space(6.0);
                     if primary(ui, true, "I have written them down") {
-                        self.settings.phrase_seen = true;
-                        self.save_settings();
-                        close = true;
+                        next = Some(Dialog::CheckPhrase(p.clone(), pick_three()));
                     }
                 }
                 Dialog::Encrypt => {
@@ -1708,6 +1726,51 @@ impl<H: Host> App<H> {
                         close |= ui.button("Cancel").clicked();
                     });
                 }
+                Dialog::Qr(a) => {
+                    ui.heading("Your Yive address");
+                    para(ui, "Scan this with a phone to pay this address.");
+                    ui.add_space(4.0);
+                    let side = ui.available_width().min(260.0);
+                    ui.vertical_centered(|ui| qr_code(ui, a, side));
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(RichText::new(a.as_str()).font(text(14.0)).color(WHITE)).wrap_mode(egui::TextWrapMode::Wrap));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        close = primary(ui, true, "Done");
+                        let a = a.clone();
+                        self.copy_button(ui, &a);
+                    });
+                }
+                Dialog::CheckPhrase(p, at) => {
+                    ui.heading("Check your words");
+                    para(ui, "To make sure your paper is right, enter these three words from it.");
+                    for (k, slot) in [Slot::Check0, Slot::Check1, Slot::Check2].into_iter().enumerate() {
+                        ui.label(dim(format!("Word {}", at[k] + 1)));
+                        self.input(ui, slot, "", false);
+                    }
+                    self.error_line(ui);
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if primary(ui, true, "Check") {
+                            let w: Vec<&str> = p.split(' ').collect();
+                            let wrong = (0..3).find(|&k| self.check[k].trim().to_lowercase() != w[at[k]]);
+                            match wrong {
+                                Some(k) => self.error = format!("Word {} does not match. Check your paper, or show the words again.", at[k] + 1),
+                                None => {
+                                    self.settings.phrase_seen = true;
+                                    self.save_settings();
+                                    next = Some(Dialog::Message(
+                                        "All set".into(),
+                                        "Your recovery phrase is written down correctly. Keep the paper somewhere safe and private.".into(),
+                                    ));
+                                }
+                            }
+                        }
+                        if ui.button("Show the words again").clicked() {
+                            next = Some(Dialog::Phrase(p.clone()));
+                        }
+                    });
+                }
                 Dialog::Welcome => {
                     ui.horizontal(|ui| {
                         coin(ui, 44.0);
@@ -1735,7 +1798,7 @@ impl<H: Host> App<H> {
             }
         });
         // Clicking away must not lose the phrase screen or interrupt a job.
-        close |= resp.should_close() && !self.busy && !matches!(d, Dialog::Phrase(_) | Dialog::Welcome);
+        close |= resp.should_close() && !self.busy && !matches!(d, Dialog::Phrase(_) | Dialog::CheckPhrase(..) | Dialog::Welcome);
         if let Some(n) = next {
             self.open(n);
         } else if close {
@@ -1803,6 +1866,41 @@ fn paint_coin(p: &egui::Painter, rect: egui::Rect) {
     p.add(poly(vec![at(228.7, 284.2), at(257.6, 236.0), at(283.3, 284.2), at(283.3, 367.0), at(228.7, 367.0)]));
     p.add(poly(vec![at(136.8, 145.0), at(199.5, 145.0), at(257.6, 236.0) + dl * k, at(228.7, 284.2) + dl * k]));
     p.add(poly(vec![at(315.9, 145.0), at(375.2, 145.0), at(283.3, 284.2) + dr * k, at(257.6, 236.0) + dr * k]));
+}
+/// Three different word positions out of 24, in order.
+fn pick_three() -> [usize; 3] {
+    let mut at = vec![];
+    while at.len() < 3 {
+        let mut b = [0u8; 1];
+        let _ = getrandom::fill(&mut b);
+        let i = (b[0] % 24) as usize; // 256 is not a multiple of 24, but this is no secret
+        if !at.contains(&i) {
+            at.push(i);
+        }
+    }
+    at.sort();
+    [at[0], at[1], at[2]]
+}
+/// A QR code `side` points wide, black on white with the usual quiet border.
+fn qr_code(ui: &mut egui::Ui, text: &str, side: f32) {
+    let Ok(qr) = qrcodegen::QrCode::encode_text(text, qrcodegen::QrCodeEcc::Medium) else { return };
+    let n = qr.size();
+    // Whole pixels per module, so the squares stay sharp.
+    let ppp = ui.ctx().pixels_per_point();
+    let cell = ((side * ppp / (n + 8) as f32).floor() / ppp).max(1.0 / ppp);
+    let full = cell * (n + 8) as f32;
+    let (rect, _) = ui.allocate_exact_size(vec2(full, full), Sense::hover());
+    let p = ui.painter();
+    let origin = egui::emath::GuiRounding::round_to_pixels(rect.min, ppp);
+    p.rect_filled(egui::Rect::from_min_size(origin, vec2(full, full)), 0.0, WHITE);
+    for y in 0..n {
+        for x in 0..n {
+            if qr.get_module(x, y) {
+                let at = origin + vec2((x + 4) as f32 * cell, (y + 4) as f32 * cell);
+                p.rect_filled(egui::Rect::from_min_size(at, vec2(cell, cell)), 0.0, BLACK);
+            }
+        }
+    }
 }
 fn coin(ui: &mut egui::Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());

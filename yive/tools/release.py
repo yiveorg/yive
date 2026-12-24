@@ -4,22 +4,35 @@
     python tools/release.py --no-test  skip the tests
     python tools/release.py --site=DIR update a different copy of the site
 
+Then commit, tag vX.Y.Z, push, and put it live:
+    python tools/release.py --publish [--notes=FILE]
+This builds the web wallet, deploys yive.org and wallet.yive.org, checks every
+live file against the build, and makes the GitHub release. FILE holds the list
+of changes for the release text.
+
 Needs Rust, and once:
     rustup target add x86_64-unknown-linux-musl x86_64-unknown-linux-gnu
     pip install ziglang==0.13.0 cargo-zigbuild
+and for --publish: Node.js (for the Vercel command line), logged in with
+"npx vercel login", and the GitHub command line, logged in with "gh auth login".
 """
-import hashlib, io, json, os, re, shutil, subprocess, sys, tarfile, zipfile
+import hashlib, io, json, os, re, shutil, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+PUBLISH = "--publish" in sys.argv
+NOTES = next((Path(a[8:]) for a in sys.argv if a.startswith("--notes=")), None)
+VERCEL_SCOPE = "gridflames-projects"
+PROJECTS = {"site": ("yive", "https://yive.org"), "wallet": ("yive-wallet", "https://wallet.yive.org")}
+REPO = "yiveorg/yive"
 SITE = next((Path(a[7:]) for a in sys.argv if a.startswith("--site=")), ROOT.parent / "site")
 OUT = SITE / "download"
 LINUX = "x86_64-unknown-linux-musl"
 DESKTOP = "x86_64-unknown-linux-gnu"  # the window needs the system's graphics libraries
 
-def run(*cmd, env=None):
-    print(">", " ".join(cmd), flush=True)
-    subprocess.run(cmd, cwd=ROOT, check=True, env={**os.environ, **(env or {})})
+def run(*cmd, env=None, cwd=None):
+    print(">", " ".join(map(str, cmd)), flush=True)
+    subprocess.run(cmd, cwd=cwd or ROOT, check=True, env={**os.environ, **(env or {})})
 
 def build_env(*flags):
     # Keep local folder names, which can contain a person's name, out of the files.
@@ -27,6 +40,71 @@ def build_env(*flags):
     flags = [*flags, f"--remap-path-prefix={ROOT}=yive", f"--remap-path-prefix={cargo}=cargo"]
     return {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags), "CARGO_TARGET_DIR": str(ROOT / "target" / "dist")}
 
+VERSION = re.search(r'^version = "(.+?)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
+# Every file name carries the version, so people can tell downloads apart.
+EXE, D_EXE = f"yive-{VERSION}.exe", f"yived-{VERSION}.exe"
+DESK, D_LINUX, SRC = f"yive-{VERSION}-linux-x64", f"yived-{VERSION}-linux-x64", f"yive-{VERSION}-src.zip"
+TAR = DESK + ".tar.gz"
+files = {"sha-exe": EXE, "sha-d": D_EXE, "sha-desktop": TAR, "sha-linux": D_LINUX, "sha-src": SRC}
+me = Path.home().name.lower().encode()
+
+# ---- put it live ----------------------------------------------------------------
+def publish_steps():
+    run("bash", "tools/wallet.sh")
+    wasm = (ROOT.parent / "wallet" / "pkg" / "yive_bg.wasm").read_bytes().lower()
+    if b"users\\" + me in wasm or b"users/" + me in wasm:
+        sys.exit("The web wallet contains your home folder name. Not releasing.")
+    npx = shutil.which("npx") or sys.exit("npx was not found. Install Node.js.")
+    stage = Path(tempfile.gettempdir()) / "yive-publish"
+    for name, (project, url) in PROJECTS.items():
+        # Deploy a copy from outside the Git folder: Vercel refuses to deploy a Git
+        # folder whose last commit author is not on the Vercel team.
+        src, dst = SITE if name == "site" else ROOT.parent / "wallet", stage / name
+        shutil.rmtree(dst, ignore_errors=True)
+        shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".vercel", ".env*", ".gitignore"))
+        run(npx, "vercel", "link", "--yes", "--project", project, "--scope", VERCEL_SCOPE, cwd=dst)
+        for env in dst.glob(".env*"):  # login tokens Vercel writes; never upload them
+            env.unlink()
+        run(npx, "vercel", "deploy", "--prod", "--yes", "--scope", VERCEL_SCOPE, cwd=dst)
+        bad = []
+        for f in sorted(p for p in dst.rglob("*") if p.is_file() and ".vercel" not in p.parts and p.name != "vercel.json"):
+            rel = f.relative_to(dst).as_posix()
+            req = urllib.request.Request(f"{url}/{rel}", headers={"User-Agent": "yive-release"})
+            with urllib.request.urlopen(req) as r:
+                if r.read() != f.read_bytes():
+                    bad.append(rel)
+        if bad:
+            sys.exit(f"{url} does not match the build: {', '.join(bad)}")
+        print(f"{url}: every file matches.")
+
+    text = f"Yive {VERSION}. The same files are on https://yive.org.\n\n"
+    if NOTES:
+        text += NOTES.read_text(encoding="utf8").strip() + "\n\n"
+    text += ("**Check your download** against these SHA-256 values. They are published both here and on yive.org.\n\n"
+             "```\n" + (OUT / "SHA256SUMS.txt").read_text() + "```\n")
+    notes_file = stage / "notes.md"
+    notes_file.write_text(text, encoding="utf8")
+    run("gh", "release", "create", f"v{VERSION}", "-R", REPO, "-t", f"Yive {VERSION}", "-F", str(notes_file),
+        *[str(OUT / f) for f in (*files.values(), "SHA256SUMS.txt")])
+    print(f"Yive {VERSION} is live.")
+
+def publish():
+    # The release must match what is on GitHub and in the download folder.
+    tag = subprocess.run(["git", "ls-remote", "--tags", f"https://github.com/{REPO}.git", f"v{VERSION}"],
+                         capture_output=True, text=True, check=True).stdout
+    if not tag.strip():
+        sys.exit(f"Tag v{VERSION} is not on GitHub yet. Commit, tag v{VERSION} and push first.")
+    if NOTES and not NOTES.is_file():
+        sys.exit(f"{NOTES} does not exist.")
+    sums = (OUT / "SHA256SUMS.txt").read_text() if (OUT / "SHA256SUMS.txt").exists() else ""
+    for f in files.values():
+        if not (OUT / f).is_file() or f"{hashlib.sha256((OUT / f).read_bytes()).hexdigest()}  {f}" not in sums:
+            sys.exit(f"{f} is missing or does not match SHA256SUMS.txt. Run tools/release.py first.")
+    publish_steps()
+
+if PUBLISH:
+    publish()
+    sys.exit(0)
 if "--no-test" not in sys.argv:
     run("cargo", "test", "--release", "--locked")
 win = build_env("-Ctarget-feature=+crt-static", "-Clink-arg=/PDBALTPATH:%_PDB%")
@@ -39,11 +117,6 @@ run("cargo", "zigbuild", "--release", "--locked", "--bin", "yive", "--target", D
     env=build_env("-Crelocation-model=static"))
 
 OUT.mkdir(parents=True, exist_ok=True)
-VERSION = re.search(r'^version = "(.+?)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
-# Every file name carries the version, so people can tell downloads apart.
-EXE, D_EXE = f"yive-{VERSION}.exe", f"yived-{VERSION}.exe"
-DESK, D_LINUX, SRC = f"yive-{VERSION}-linux-x64", f"yived-{VERSION}-linux-x64", f"yive-{VERSION}-src.zip"
-TAR = DESK + ".tar.gz"
 # Only the current version is served. Older ones stay in the GitHub releases.
 for old in OUT.iterdir():
     old.unlink()
@@ -65,7 +138,6 @@ with zipfile.ZipFile(OUT / SRC, "w", zipfile.ZIP_DEFLATED) as z:
             info.compress_type = zipfile.ZIP_DEFLATED
             z.writestr(info, p.read_bytes())
 
-me = Path.home().name.lower().encode()
 for f in (EXE, D_EXE, D_LINUX):
     if b"users\\" + me in (data := (OUT / f).read_bytes().lower()) or b"users/" + me in data:
         sys.exit(f"{f} contains your home folder name. Not releasing.")
@@ -73,7 +145,6 @@ if b"users\\" + me in desktop.lower() or b"users/" + me in desktop.lower():
     sys.exit("The Linux window version contains your home folder name. Not releasing.")
 
 sha = lambda f: hashlib.sha256((OUT / f).read_bytes()).hexdigest()
-files = {"sha-exe": EXE, "sha-d": D_EXE, "sha-desktop": TAR, "sha-linux": D_LINUX, "sha-src": SRC}
 values = {k: sha(f) for k, f in files.items()}
 (OUT / "SHA256SUMS.txt").write_text("".join(f"{values[k]}  {f}\n" for k, f in files.items()), newline="\n")
 values["version"] = VERSION
@@ -98,3 +169,4 @@ cfg["redirects"] = [{"source": f"/download/{a}", "destination": f"/download/{b}"
 cfg["redirects"].append({"source": "/wallet", "destination": "https://wallet.yive.org", "permanent": False})
 cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", newline="\n")
 print((OUT / "SHA256SUMS.txt").read_text())
+print("Next: commit, tag v" + VERSION + ", push, then run tools/release.py --publish")
