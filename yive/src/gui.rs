@@ -1796,7 +1796,6 @@ fn paint_coin(p: &egui::Painter, rect: egui::Rect) {
     let at = |x: f32, y: f32| rect.min + vec2(x, y) * k;
     let c = rect.center();
     p.circle_filled(c, 256.0 * k, WHITE);
-    p.circle_stroke(c, 219.0 * k, Stroke::new(22.0 * k, BLACK));
     // The Y, in convex pieces: the stem with the fork, then the two arms. The
     // arms run a little into the stem so no seam shows where they meet.
     let (dl, dr) = (vec2(91.9, 139.2).normalized() * 12.0, vec2(-91.9, 139.2).normalized() * 12.0);

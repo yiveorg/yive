@@ -27,14 +27,13 @@ gs, cmap = black.getGlyphSet(), black.getBestCmap()
 def bounds(ch):
     b = BoundsPen(gs); gs[cmap[ord(ch)]].draw(b); return b.bounds
 
-# Coin: white disc, black ring, black capital Y centred on its own bounds.
+# Coin: white disc and a black capital Y centred on its own bounds.
 x0, y0, x1, y1 = bounds("Y")
 s = 222 / (y1 - y0)
 pen = SVGPathPen(gs, ntos=lambda v: f"{v:.1f}".rstrip("0").rstrip("."))
 gs[cmap[ord("Y")]].draw(TransformPen(pen, (s, 0, 0, -s, 256 - s * (x0 + x1) / 2, 256 + s * (y0 + y1) / 2)))
 coin = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="yive coin">'
         '<circle cx="256" cy="256" r="256" fill="#fff"/>'
-        '<circle cx="256" cy="256" r="219" fill="none" stroke="#000" stroke-width="22"/>'
         f'<path d="{pen.getCommands()}"/></svg>')
 
 # Icon for small sizes: one thick black edge and a larger Y, which stay clear at 16 pixels.
@@ -67,7 +66,7 @@ def raster(px, small=False):
     if small:
         ring(.5, fill="black"); ring(SMALL_R, fill="white")
     else:
-        ring(.5, fill="white"); ring(.449, outline="black", width=round(n * .043))
+        ring(.5, fill="white")
     h = (SMALL_Y if small else 0.434) * n
     font = ImageFont.truetype(black_path, round(h * black["head"].unitsPerEm / (y1 - y0)))
     b = d.textbbox((0, 0), "Y", font=font)
