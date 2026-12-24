@@ -36,13 +36,13 @@ coin = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img
         '<circle cx="256" cy="256" r="256" fill="#fff"/>'
         f'<path d="{pen.getCommands()}"/></svg>')
 
-# Icon for small sizes: one thick black edge and a larger Y, which stay clear at 16 pixels.
-SMALL_R, SMALL_Y = 0.425, 0.5
+# Icon for small sizes: the same plain coin with a larger Y, which stays clear at 16 pixels.
+SMALL_Y = 0.5
 s = SMALL_Y * 512 / (y1 - y0)
 pen = SVGPathPen(gs, ntos=lambda v: f"{v:.1f}".rstrip("0").rstrip("."))
 gs[cmap[ord("Y")]].draw(TransformPen(pen, (s, 0, 0, -s, 256 - s * (x0 + x1) / 2, 256 + s * (y0 + y1) / 2)))
-icon = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><circle cx="256" cy="256" r="256"/>'
-        f'<circle cx="256" cy="256" r="{SMALL_R * 512:.0f}" fill="#fff"/><path d="{pen.getCommands()}"/></svg>')
+icon = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><circle cx="256" cy="256" r="256" fill="#fff"/>'
+        f'<path d="{pen.getCommands()}"/></svg>')
 open(os.path.join(site, "icon.svg"), "w").write(icon)
 
 # Wordmark: "yive" as outlines.
@@ -63,10 +63,7 @@ def raster(px, small=False):
     n = px * k
     im = Image.new("RGBA", (n, n), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
     ring = lambda r, **kw: d.ellipse((n * (.5 - r), n * (.5 - r), n * (.5 + r) - 1, n * (.5 + r) - 1), **kw)
-    if small:
-        ring(.5, fill="black"); ring(SMALL_R, fill="white")
-    else:
-        ring(.5, fill="white")
+    ring(.5, fill="white")
     h = (SMALL_Y if small else 0.434) * n
     font = ImageFont.truetype(black_path, round(h * black["head"].unitsPerEm / (y1 - y0)))
     b = d.textbbox((0, 0), "Y", font=font)
